@@ -173,6 +173,25 @@ class Box(Node):
         return (_len(np.maximum(q, 0)) + np.minimum(q.max(1), 0) - self.rb).astype(np.float32)
 
 
+class Crescent(Node):
+    """Croissant (disque C1 privé du disque C2) dans le plan XZ, extrudé entre y0 et y1."""
+
+    def __init__(self, c1, r1, c2, r2, y0, y1):
+        self.c1 = np.array(c1, float); self.r1 = r1
+        self.c2 = np.array(c2, float); self.r2 = r2
+        self.y0, self.y1 = y0, y1
+        self.lo = np.array([c1[0] - r1, y0, c1[1] - r1])
+        self.hi = np.array([c1[0] + r1, y1, c1[1] + r1])
+
+    def _ev(self, P, blo, bhi):
+        x, y, z = P[:, 0], P[:, 1], P[:, 2]
+        d1 = np.hypot(x - self.c1[0], z - self.c1[1]) - self.r1
+        d2 = np.hypot(x - self.c2[0], z - self.c2[1]) - self.r2
+        d = np.maximum(d1, -d2)
+        dy = np.maximum(self.y0 - y, y - self.y1)
+        return np.maximum(d, dy).astype(np.float32)
+
+
 class HalfSpaceZ(Node):
     """z >= z0 (intérieur)."""
 
@@ -317,6 +336,14 @@ class Grid2D(Node):
         return out.astype(np.float32)
 
 
+def surface_x(node, side, y, z, step=0.05):
+    """Abscisse X de la surface latérale (side=+1 droite, -1 gauche) à (y, z)."""
+    xs = side * np.arange(45.0, 0.0, -step)
+    P = np.stack([xs, np.full_like(xs, y), np.full_like(xs, z)], 1)
+    d = node(P)
+    return float(xs[np.argmax(d < 0)])
+
+
 def build_character():
     parts = {}
 
@@ -358,8 +385,10 @@ def build_character():
     # ---- Tête (grosse tête "chibi") ---------------------------------------
     crane = Ellipsoid((0, 0, 125), (23.5, 22, 22))
     museau = RoundCone((0, -9, 120), (0, -37, 117.0), 14.5, 5.6)
-    joues = Union([Sphere((-12, -16, 115.5), 9.0), Sphere((12, -16, 115.5), 9.0)])
-    tete = Union([crane, museau, joues], k=5.0)
+    joues = Union([Sphere((-12, -16, 116.5), 9.3), Sphere((12, -16, 116.5), 9.3)])
+    menton = Ellipsoid((0, -28.5, 109.6), (8.6, 8.4, 4.4))  # mâchoire : support du sourire
+    pommettes = Union([Sphere((sx * 11.8, -20.5, 121.5), 5.6) for sx in (-1, 1)])
+    tete = Union([crane, museau, joues, menton, pommettes], k=4.0)
 
     nez = Ellipsoid((0, -42.0, 118.3), (4.8, 4.0, 4.0))
 
@@ -370,7 +399,7 @@ def build_character():
         ey = surface_y(tete, ex, ez) + 2.0
         yeux.append(Ellipsoid((ex, ey, ez), (5.8, 5.4, 6.6)))
         n = np.array([s * 0.22, -1.0, 0.05]); n /= np.linalg.norm(n)
-        pupilles.append(Sphere(np.array([ex, ey, ez + 0.4]) + 3.9 * n, 3.2))
+        pupilles.append(Sphere(np.array([ex, ey, ez + 1.4]) + 3.8 * n, 3.2))
     yeux = Union(yeux); pupilles = Union(pupilles)
     # Sourcils (expression)
     sourcils = []
@@ -379,20 +408,32 @@ def build_character():
         sourcils.append(RoundCone((s * 5.5, yb + 1.2, 138.0), (s * 14.5, yb + 2.8, 139.5), 1.4, 1.1))
     sourcils = Union(sourcils)
 
-    # Sourire gravé sous le nez
-    ys = surface_y(tete, 0.0, 112.0)
-    sourire = Union([
-        RoundCone((-4.5, ys - 0.2, 113.6), (-1.3, ys - 0.6, 111.1), 0.9),
-        RoundCone((-1.3, ys - 0.6, 111.1), (1.3, ys - 0.6, 111.1), 0.9),
-        RoundCone((1.3, ys - 0.6, 111.1), (4.5, ys - 0.2, 113.6), 0.9),
-    ])
+    # Grand sourire : bouche ouverte à l'avant (dents + langue) prolongée par un
+    # sillon qui remonte le long du museau jusqu'aux joues (coins relevés + fossettes)
+    PROF = 2.8
+    bouche = Sub(Crescent((0.0, 113.94), 6.94, (0.0, 120.51), 11.11, -60.0, -14.0),
+                 Offset(tete, -PROF))
+    yb0 = surface_y(tete, 0.0, 107.6)
+    langue = Ellipsoid((0.0, yb0 + PROF - 0.1, 107.2), (3.8, 2.0, 1.4))
+    yb1 = surface_y(tete, 0.0, 109.0)
+    dents = Union([Box((sx - 1.25, yb1 + 0.4, 107.6), (sx + 1.25, yb1 + PROF + 0.4, 110.2), rb=0.45)
+                   for sx in (-1.35, 1.35)])
+    sillons, fossettes = [], []
+    for sx in (-1, 1):
+        pts = [np.array([sx * 6.3, surface_y(tete, sx * 6.3, 111.3) + 0.3, 111.3])]
+        for (yy, zz) in ((-30.0, 112.0), (-26.5, 113.2), (-23.5, 115.0), (-21.5, 117.2)):
+            pts.append(np.array([surface_x(tete, sx, yy, zz) - sx * 0.25, yy, zz]))
+        rr = [1.15, 1.1, 1.05, 1.0, 0.95]
+        sillons.append(Chain(catmull_rom(pts, 6), np.interp(np.linspace(0, 4, 25), range(5), rr)))
+        fossettes.append(Sphere(pts[-1] + np.array([0, 0.3, 0.4]), 1.5))
+    sillons = Union(sillons); fossettes = Union(fossettes)
 
     # Moustaches (Ø 2,4 mm : imprimables ; supports arborescents conseillés)
     moust = []
     for s in (-1, 1):
         for dz, dy, oz in ((1.6, 1.0, 3.0), (-1.0, -0.5, -2.5)):
-            a = (s * 6.5, -34.0 + dy, 117.0 + dz)
-            b = (s * 19.5, -31.0 + dy, 117.0 + dz + oz)
+            a = (s * 6.5, -34.0 + dy, 118.0 + dz)
+            b = (s * 19.5, -31.0 + dy, 118.0 + dz + oz)
             moust.append(RoundCone(a, b, 1.3, 1.15))
     moust = Union(moust)
 
@@ -491,13 +532,14 @@ def build_character():
     toque = Union([bandeau, bouffant], k=4.0)
 
     # ---- Assemblage --------------------------------------------------------
+    visage = Sub(Union([corps_base, tete], k=6.0), bouche, k=0.9)
+    visage = Sub(visage, Union([sillons, fossettes]), k=0.6)
     figurine = Union([
-        Union([corps_base, tete], k=6.0),
+        visage, langue, dents,
         nez, yeux, pupilles, sourcils, oreilles, moust,
         tablier, poche, ceinture, noeud_dos, foulard,
         cuillere, queue,
     ], k=0.8)
-    figurine = Sub(figurine, sourire, k=0.4)
     decor = Union([socle, tomate, aubergine, courgettes])
     corps = Union([figurine, decor], k=1.5)
 
@@ -584,8 +626,9 @@ def mesh_from(node, step, target_faces):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hauteur", type=float, default=200.0, help="hauteur totale en mm")
-    ap.add_argument("--pas", type=float, default=0.35, help="résolution de voxel en mm")
+    ap.add_argument("--pas", type=float, default=0.3, help="résolution de voxel en mm")
     ap.add_argument("--faces", type=int, default=450000, help="faces max par STL")
+    ap.add_argument("--pieces", default="monobloc,corps,toque", help="pièces à générer")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "stl"))
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
@@ -593,7 +636,8 @@ def main():
     variants = build_variants()
     t0 = time.time()
     meshes = {}
-    for name in ("monobloc", "corps", "toque"):
+    pieces = args.pieces.split(",")
+    for name in pieces:
         t = time.time()
         cible = args.faces if name != "toque" else args.faces // 3
         meshes[name] = mesh_from(variants[name], args.pas, cible)
@@ -611,6 +655,8 @@ def main():
              "corps": "chef_gratin_corps.stl",
              "toque": "chef_gratin_toque.stl"}
     for k, fn in files.items():
+        if k not in meshes:
+            continue
         m = meshes[k]
         if k == "toque":  # posée à plat sur le plateau
             m.apply_translation([0, 0, -m.bounds[0, 2]])
